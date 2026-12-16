@@ -405,11 +405,14 @@ class DownloadStation:
     def _not_installed_error(self) -> DownloadStationError:
         seen = self._seen_ds_apis() if self._discovered else ""
         return DownloadStationError(
-            "API Download Station absente sur le NAS : le paquet Download Station n'est pas installé ou n'est "
-            "pas démarré. Dans le Centre de paquets de DSM, ouvrez Download Station : il doit être « En cours "
-            "d'exécution » ; après une mise à jour de DSM, cliquez sur « Réparer » ou « Mettre à jour » s'il le "
-            "propose, puis ouvrez Download Station une fois. (API Download Station vues par synoarr : %s)"
-            % (seen or "aucune"), 102)
+            "DSM ne montre pas les API Download Station au compte « %s ». Cause la plus fréquente quand le "
+            "paquet tourne : ce compte n'a pas le droit d'utiliser Download Station, et DSM lui cache alors ces "
+            "API. Vérifiez Panneau de configuration > Privilèges d'application > Download Station : le compte "
+            "« %s » (ou son groupe) doit être autorisé ; pour confirmer, connectez-vous à DSM avec ce compte et "
+            "ouvrez Download Station. Sinon, le paquet n'est pas démarré : Centre de paquets > Download Station "
+            "doit être « En cours d'exécution » (après une mise à jour de DSM, « Réparer » ou « Mettre à jour » "
+            "s'il le propose). (API Download Station vues par synoarr : %s)"
+            % (self.username, self.username, seen or "aucune"), 102)
 
     def _api_info(self, name: str) -> Dict[str, Any]:
         if name in (TASK_API, TASK2_API):
