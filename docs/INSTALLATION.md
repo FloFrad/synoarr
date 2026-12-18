@@ -471,7 +471,7 @@ Journal : `data/synoarr.log` (consultable dans File Station).
 |---|---|
 | `Identifiants DSM refusés pour l'utilisateur ...` | vérifiez `username` / `password` dans `[downloadstation]` |
 | `... validation en 2 étapes (2FA) activée ...` | utilisez un compte sans 2FA ayant les mêmes droits Download Station que le vôtre (étape 1.3), puis le test d'envoi |
-| `API Download Station absente sur le NAS ...` | Download Station n'est pas installé ou pas démarré |
+| `DSM ne montre pas les API Download Station au compte ...` | Le compte de synoarr n'a pas le droit d'utiliser Download Station (Panneau de configuration > Privilèges d'application > Download Station), ou le paquet n'est pas démarré |
 | `... Vérifiez [downloadstation] destination ...` | `destination` doit être un dossier partagé existant, sans `/` au début |
 | `Dossier partagé ... introuvable` | corrigez le chemin dans `[paths]` (File Station → Propriétés → Emplacement) |
 | `... Relancez la commande avec sudo` | ajoutez `sudo` devant la commande |

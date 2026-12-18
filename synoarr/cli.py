@@ -658,7 +658,8 @@ def _quiet_console(args: argparse.Namespace) -> None:
 def cmd_process(args: argparse.Namespace) -> int:
     app = _app(args)
     _quiet_console(args)
-    actions = app.organizer.run_once(dry_run=args.dry_run or app.cfg.general.dry_run)
+    actions = app.organizer.run_once(dry_run=args.dry_run or app.cfg.general.dry_run,
+                                     no_wait=bool(getattr(args, "now", False)))
     if not actions:
         _out("Rien à traiter dans %s" % app.cfg.paths.download_dir)
     for a in actions:
@@ -893,8 +894,10 @@ def build_parser() -> argparse.ArgumentParser:
     ps.add_argument("--limit", type=int, default=30)
     ps.set_defaults(func=cmd_search)
 
-    sub.add_parser("process", parents=[common], help="renommer/déplacer les téléchargements terminés") \
-        .set_defaults(func=cmd_process)
+    pp = sub.add_parser("process", parents=[common], help="renommer/déplacer les téléchargements terminés")
+    pp.add_argument("--now", action="store_true",
+                    help="sans attendre : ignorer le délai min_age_minutes après la dernière écriture")
+    pp.set_defaults(func=cmd_process)
     sub.add_parser("rss", parents=[common], help="synchroniser les flux RSS des indexers (nouveaux épisodes, "
                                                  "améliorations)").set_defaults(func=cmd_rss)  # F4
     sub.add_parser("ds-test", parents=[common], help="tester l'envoi à Download Station (torrent Ubuntu, 3 méthodes)") \

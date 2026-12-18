@@ -44,6 +44,48 @@ class HelpersTest(unittest.TestCase):
         self.assertIn("tronquée", job.output[-1][1])
 
 
+class FinishedDownloadDetectionTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.mkdtemp(prefix="synoarr-app-")
+        cfg_path = os.path.join(self.tmp, "config.ini")
+        with open(cfg_path, "w", encoding="utf-8") as fh:
+            fh.write("[general]\ndata_dir = ./data\n[paths]\ndownload_dir = %s\n" % self.tmp)
+        self.app = App(load_config(cfg_path))
+        self.tasks = []  # type: list
+        self.app.ds = object()  # type: ignore[assignment]
+        self.app._ds_tasks = lambda force=False: (list(self.tasks), None)  # type: ignore[assignment]
+
+    def tearDown(self) -> None:
+        self.app._stop.set()
+        self.app.db.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_detects_a_task_that_just_finished(self) -> None:
+        from synoarr.models import DSTask
+        self.tasks = [DSTask(id="1", title="Old", status="finished"), DSTask(id="2", title="New", status="downloading")]
+        self.assertFalse(self.app._download_just_finished())  # first look: already finished tasks are not "new"
+        self.assertFalse(self.app._download_just_finished())
+        self.tasks[1] = DSTask(id="2", title="New", status="seeding")
+        self.assertTrue(self.app._download_just_finished())
+        self.assertFalse(self.app._download_just_finished())  # reported once
+
+    def test_ds_unavailable(self) -> None:
+        self.app._ds_tasks = lambda force=False: (None, "injoignable")  # type: ignore[assignment]
+        self.assertFalse(self.app._download_just_finished())
+        self.app.ds = None
+        self.assertFalse(self.app._download_just_finished())
+
+    def test_process_command_no_wait(self) -> None:
+        calls = []
+        self.app.organizer.run_once = lambda dry_run=False, no_wait=False: calls.append(no_wait) or []
+        job, _ = self.app.start_command("process", force=True)
+        deadline = time.time() + 10
+        while job.running and time.time() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(calls, [True])
+        self.assertIn("sans attendre", job.label)
+
+
 class AppJobsTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.mkdtemp(prefix="synoarr-app-")

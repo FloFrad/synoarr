@@ -1075,6 +1075,30 @@ class App:
             finally:
                 self._last["process"] = now_iso()
 
+    FINISHED_CHECK_SECONDS = 30.0  # how often the daemon looks for downloads that just finished
+
+    def _download_just_finished(self) -> bool:
+        """True when a Download Station task finished (or started seeding) since the previous check, so the
+        daemon processes it at once instead of at the next process_interval_minutes. The first check only
+        records the tasks already finished (the regular cycle handles them). Never raises."""
+        if self.ds is None:
+            return False
+        try:
+            tasks, _warning = self._ds_tasks()
+        except Exception as exc:  # pragma: no cover - _ds_tasks already catches DSM errors
+            log.debug("Vérification des téléchargements terminés impossible : %s", exc)
+            return False
+        if tasks is None:
+            return False
+        done = set(str(t.id) for t in tasks if getattr(t, "is_complete", False))
+        known = getattr(self, "_finished_seen", None)
+        self._finished_seen = done
+        new = done - known if known is not None else set()
+        if new:
+            log.info("Téléchargement terminé dans Download Station (%s) : traitement immédiat",
+                     ", ".join(t.title for t in tasks if str(t.id) in new)[:300])
+        return bool(new)
+
     def _background(self, target: Any, *args: Any) -> threading.Thread:
         t = threading.Thread(target=target, args=args, daemon=True, name="synoarr-job")
         t.start()
@@ -1216,9 +1240,10 @@ class App:
             target, args = self._cmd_search_all, (bool(force),)
             label += " (forcé)" if force else ""
         elif command == "process":
-            target, args = self._cmd_process, (False,)
+            target, args = self._cmd_process, (False, bool(force))
+            label += " (sans attendre)" if force else ""
         elif command == "dry_run":
-            target, args = self._cmd_process, (True,)
+            target, args = self._cmd_process, (True, bool(force))
         elif command == "check":
             target, args, capture = self._cmd_check, (), False
         elif command == "test_indexers":
@@ -1328,10 +1353,10 @@ class App:
         job.emit("ok", "%d recherche(s), %d envoi(s) vers Download Station" % (stats["searched"], stats["grabbed"]))
         return stats
 
-    def _cmd_process(self, job: Job, dry_run: bool) -> Dict[str, Any]:
+    def _cmd_process(self, job: Job, dry_run: bool, no_wait: bool = False) -> Dict[str, Any]:
         dry = bool(dry_run or self.cfg.general.dry_run)
         with self._wait_lock(self._process_lock, job):
-            actions = self.organizer.run_once(dry_run=dry) or []
+            actions = self.organizer.run_once(dry_run=dry, no_wait=no_wait) or []
             if not dry:
                 self._last["process"] = now_iso()
         if not actions:
@@ -2577,6 +2602,7 @@ class App:
             log.error("Commandes Telegram impossibles : %s", exc)
         next_watch = time.time() + 5
         next_process = time.time() + 2
+        next_finished = time.time() + self.FINISHED_CHECK_SECONDS
         next_prowlarr = time.time() + 1  # before the first search: indexers are up to date
         next_subtitles = time.time() + 600  # F5 : premier scan des sous-titres 10 min après le démarrage
         next_rss = time.time() + 120  # F4 : première synchronisation RSS 2 min après le démarrage
@@ -2588,6 +2614,10 @@ class App:
                 process_every = max(0.5, self.cfg.general.process_interval_minutes) * 60
                 next_watch = min(next_watch, now + watch_every)
                 next_process = min(next_process, now + process_every)
+                if now >= next_finished and not self._stop.is_set():
+                    next_finished = time.time() + self.FINISHED_CHECK_SECONDS
+                    if self._download_just_finished() and not self._process_lock.locked():
+                        next_process = now  # a download just finished: process it now
                 if now >= next_process:
                     self.job_process()
                     next_process = time.time() + process_every

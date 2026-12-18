@@ -405,6 +405,51 @@ class SafetyTests(OrganizerTestBase):
         self.org().run_once()
         self.assertTrue(os.path.isfile(os.path.join(folder, "Nested.2020.mkv")))
 
+    def test_finished_task_skips_age_guard(self) -> None:
+        self.cfg.paths.min_age_minutes = 5
+        self.make("Done.2021.1080p/Done.2021.1080p.mkv")  # just written
+        self.ds.tasks = [DSTask(id="dbid_7", title="Done.2021.1080p", status="finished")]
+        self.org().run_once()
+        self.assertTrue(os.path.isfile(self.movie_path("Done (2021)", "Done (2021).mkv")))
+        self.assertEqual(self.ds.deleted, ["dbid_7"])
+
+    def test_seeding_task_skips_age_guard(self) -> None:
+        self.cfg.paths.min_age_minutes = 5
+        self.make("Seed.2022.mkv")
+        self.ds.tasks = [DSTask(id="dbid_8", title="Seed.2022.mkv", status="seeding")]
+        self.org().run_once()
+        self.assertTrue(os.path.isfile(self.movie_path("Seed (2022)", "Seed (2022).mkv")))
+        self.assertEqual(self.ds.deleted, ["dbid_8"])
+
+    def test_age_guard_kept_without_task_when_ds_unreachable(self) -> None:
+        self.cfg.paths.min_age_minutes = 5
+        self.ds.fail = True
+        fresh = self.make("Fresh.2023.mkv")
+        with self.assertLogs("synoarr.organizer", "WARNING"):
+            actions = self.org().run_once()
+        self.assertTrue(os.path.isfile(fresh))
+        self.assertEqual(actions[0]["status"], "skipped")
+
+    def test_no_wait_ignores_age_guard(self) -> None:
+        self.cfg.paths.min_age_minutes = 5
+        self.make("Manual.2024.mkv")  # no Download Station task (copied by hand)
+        actions = self.org().run_once()
+        self.assertEqual(actions[0]["status"], "skipped")
+        self.org().run_once(no_wait=True)
+        self.assertTrue(os.path.isfile(self.movie_path("Manual (2024)", "Manual (2024).mkv")))
+
+    def test_no_wait_never_touches_unfinished_downloads(self) -> None:
+        self.cfg.paths.min_age_minutes = 5
+        busy = self.make("Busy.2025.mkv")
+        partial = self.make("Part.2025/Part.2025.mkv")
+        self.make("Part.2025/Part.2025.extra.mkv.part")
+        self.ds.tasks = [DSTask(id="dbid_9", title="Busy.2025.mkv", status="downloading")]
+        actions = self.org().run_once(no_wait=True)
+        self.assertTrue(os.path.isfile(busy))
+        self.assertTrue(os.path.isfile(partial))
+        self.assertEqual(sorted(a["status"] for a in actions), ["skipped", "skipped"])
+        self.assertEqual(self.ds.deleted, [])
+
     def test_ignored_entries_and_partial_files(self) -> None:
         self.make(".hidden.2010.mkv")
         self.make("@eaDir/thumb.mkv")

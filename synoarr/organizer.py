@@ -6,7 +6,8 @@
 Safety rules (the files are the user's real media):
 
 * never touch an entry that Download Station still downloads, that contains partial files
-  (``.part``, ``.!ut``...) or that was modified less than ``min_age_minutes`` ago;
+  (``.part``, ``.!ut``...) or that was modified less than ``min_age_minutes`` ago; that wait is skipped
+  when Download Station reports the matching task finished (or seeding), or when asked (``no_wait``);
 * never overwrite a destination: same size (and same head/tail bytes) = already imported,
   different size = keep the biggest one, the replacement is written to a temporary file first;
 * copies are written to a temporary file, checked, then renamed: an interrupted copy never
@@ -252,8 +253,9 @@ class Organizer:
         self._settled = {}  # type: Dict[str, float]
 
     # ================================================================== public API
-    def run_once(self, dry_run: bool = False) -> List[Dict]:
-        """Process every top-level entry of the download folder. Never raises."""
+    def run_once(self, dry_run: bool = False, no_wait: bool = False) -> List[Dict]:
+        """Process every top-level entry of the download folder. Never raises.
+        *no_wait*: ignore ``min_age_minutes`` (unfinished tasks and partial files are still never touched)."""
         dry = bool(dry_run or self.cfg.general.dry_run)
         lock_fd = None
         try:
@@ -263,7 +265,7 @@ class Organizer:
                     log.info("Un autre traitement des téléchargements est en cours (démon ou commande) : "
                              "cycle ignoré")
                     return []
-            return self._run(dry)
+            return self._run(dry, no_wait)
         except Exception as exc:  # last resort: the daemon must survive
             log.exception("Erreur inattendue de l'organiseur : %s", exc)
             return []
@@ -290,7 +292,7 @@ class Organizer:
             return []
 
     # ================================================================== cycle
-    def _run(self, dry_run: bool) -> List[Dict]:
+    def _run(self, dry_run: bool, no_wait: bool = False) -> List[Dict]:
         root = self.cfg.paths.download_dir
         if not os.path.isdir(root):
             self._warn_once("nodir:" + root, "Dossier de téléchargement introuvable : %s" % root)
@@ -301,7 +303,7 @@ class Organizer:
             log.error("Lecture du dossier %s impossible : %s", root, exc)
             return []
         tasks, ds_ok = self._list_tasks()
-        min_age = max(0.0, float(self.cfg.paths.min_age_minutes or 0))
+        min_age = 0.0 if no_wait else max(0.0, float(self.cfg.paths.min_age_minutes or 0))
         if not ds_ok:
             min_age *= 2
         actions = []  # type: List[Dict]
@@ -367,6 +369,8 @@ class Organizer:
         newest = self._newest_mtime(entry_path)
         if self._settled.get(entry_path) == newest:
             return [], 0
+        if matching and ds_ok:
+            min_age = 0.0  # Download Station says the download is finished: no need to wait for writes to stop
         age_min = (time.time() - newest) / 60.0
         if age_min < -24 * 60:
             age_min = min_age  # mtime more than a day in the future (wrong clock): do not wait forever
