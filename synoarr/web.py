@@ -1757,7 +1757,7 @@ const CMDX={plex_login:['plex_login','Connexion Plex','Relie synoarr à votre co
   restart:['restart','Redémarrer synoarr','Relance le programme, après la fin des tâches en cours.']};
 const cmdItem=c=>c[0]==='plex_login'?`<div class="cmd"><button data-plex="1">${esc(c[1])}</button><span class="mut">${esc(c[2])}</span></div>`
   :c[0]==='restart'?`<div class="cmd"><button class="danger" data-restart="1">${esc(c[1])}</button><span class="mut">${esc(c[2])}</span></div>`
-  :`<div class="cmd"><button data-cmd="${esc(c[0])}">${esc(c[1])}</button>${c[2]?`<span class="mut">${esc(c[2])}</span>`:''}${c[0]==='search_all'?'<label class="chk"><input type="checkbox" id="force"> forcer (ignorer le délai entre deux recherches)</label>':''}</div>`;
+  :`<div class="cmd"><button data-cmd="${esc(c[0])}">${esc(c[1])}</button>${c[2]?`<span class="mut">${esc(c[2])}</span>`:''}${c[0]==='search_all'?'<label class="chk"><input type="checkbox" id="force"> forcer (ignorer le délai entre deux recherches)</label>':''}${c[0]==='process'?'<label class="chk"><input type="checkbox" id="nowait"> sans attendre (traiter même un téléchargement modifié il y a moins de « Âge minimal » minutes)</label>':''}</div>`;
 function cmdCards(known){const desc={};CMDS.forEach(c=>desc[c[0]]=c);
   const avail=id=>id==='restart'||!known||id in known,get=id=>CMDX[id]||desc[id]||(known&&known[id]?[id,known[id],'']:null),used=new Set(['search']);
   const cards=CMDCAT.map(([t,ids])=>{const it=ids.filter(avail).map(get).filter(Boolean);it.forEach(c=>used.add(c[0]));return it.length?[t,it]:null}).filter(Boolean);
@@ -1983,7 +1983,7 @@ app.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return
   else if(d.jkts)jktSync();
   else if(d.jktx)jktForget();
   else if(d.cmd==='update'||d.cmd==='update_rollback')startUpdate(d.cmd);
-  else if(d.cmd)startJob({command:d.cmd,force:d.cmd==='search_all'&&!!($('#force')&&$('#force').checked)});
+  else if(d.cmd)startJob({command:d.cmd,force:(d.cmd==='search_all'&&!!($('#force')&&$('#force').checked))||(d.cmd==='process'&&!!($('#nowait')&&$('#nowait').checked))});
   else if(d.plex)plexLogin();
   else if(d.restart)restart();
   else if(d.grab)grab(+d.grab,b);

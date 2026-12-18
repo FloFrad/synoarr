@@ -188,12 +188,14 @@ Erreurs `success:false` : codes session 105/106/107/119 → re-login une fois pu
 class Organizer:
     def __init__(self, cfg: Config, db: Database, ds: Optional[DownloadStation], tmdb: Optional[TmdbClient],
                  on_imported: Optional[Callable[[], None]] = None)
-    def run_once(self, dry_run: bool = False) -> List[Dict]   # liste d'actions {"src","dst","status","message"}
+    def run_once(self, dry_run: bool = False, no_wait: bool = False) -> List[Dict]   # liste d'actions {"src","dst","status","message"}
     def plan(self, entry_path: str) -> List[Tuple[str, str, Dict]]  # (src, dst, meta) sans rien toucher
 ```
 Algorithme : pour chaque entrée de premier niveau de `paths.download_dir` (fichier ou dossier, ignorer cachés,
 `@eaDir`, `#recycle`, `.part`, `.!ut`, dossiers synoarr internes) : ignorer si une tâche DS **active** a ce titre
-(comparaison insensible à la casse), si modifiée depuis < `min_age_minutes` (mtime max récursif), ou si
+(comparaison insensible à la casse), si modifiée depuis < `min_age_minutes` (mtime max récursif ; délai ignoré
+quand la tâche DS correspondante est terminée/en partage, ou avec `no_wait` : case « sans attendre » de la commande,
+`process --now` en CLI), ou si
 `only_known_downloads` et pas de grab. Retrouver les métadonnées : `db.find_grab_by_name(entry_name)` → media
 (titre, année, type) ; sinon `parse()` + TMDb si activé ; sinon parse seul. Pour chaque vidéo (extensions config,
 hors samples et fichiers < 50 Mo sauf si c'est la seule vidéo) : film → `naming.movie_format`, épisode →
@@ -207,7 +209,8 @@ Action move (os.rename puis repli shutil.move entre volumes), copy (shutil.copy2
 Après import réussi d'une entrée : statut grab `imported`, épisodes/film `done`, si `remove_task_after_import`
 supprimer la tâche DS correspondante, si `delete_leftovers` et action move supprimer le dossier source restant
 (seulement s'il ne reste ni vidéo ni sous-dossier non vide de vidéos), `db.add_event`, puis `on_imported()`
-(refresh Plex) une fois par cycle s'il y a eu au moins un import. Dossiers créés avec `os.makedirs(exist_ok=True)`.
+(refresh Plex) une fois par cycle s'il y a eu au moins un import. Le démon interroge DS toutes les 30 s
+(`App._download_just_finished`) et lance un cycle dès qu'une tâche passe à terminée/en partage. Dossiers créés avec `os.makedirs(exist_ok=True)`.
 Mode `dry_run` : ne rien modifier, renvoyer les actions prévues.
 
 ### subtitles.py (F5)
