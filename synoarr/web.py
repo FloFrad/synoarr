@@ -117,7 +117,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List, Optional, Tuple
 
 from .app import BusyError, ConfigInvalid
-from .httpclient import HttpError, redact
+from .httpclient import HttpClient, HttpError, redact
 
 log = logging.getLogger(__name__)
 
@@ -137,12 +137,14 @@ class HttpProblem(Exception):
 
 
 class RawResponse(object):
-    """Réponse non JSON (téléchargement du journal)."""
+    """Réponse non JSON (téléchargement du journal, redirection vers AlloCiné)."""
 
-    def __init__(self, data: bytes, ctype: str, headers: Optional[Dict[str, str]] = None):
+    def __init__(self, data: bytes, ctype: str, headers: Optional[Dict[str, str]] = None,
+                 status: Optional[int] = None):
         self.data = data
         self.ctype = ctype
         self.headers = headers or {}
+        self.status = status  # None = code de la route (200)
 
 
 LOG_LEVELS = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40, "CRITICAL": 50}
@@ -443,8 +445,11 @@ class WebServer:
             ("POST", r"/api/media/bulk", self.api_media_bulk),
             ("GET", r"/api/upcoming", self.api_upcoming),
             ("GET", r"/api/dashboard", self.api_dashboard),
+            ("GET", r"/api/allocine", self.api_allocine),
         ]  # type: List[Tuple[str, str, Any]]
         self._compiled = [(m, re.compile(p + r"/?\Z"), f) for m, p, f in self._routes]
+        self._allocine = None  # type: Any  # AlloCine, créé au premier clic sur un lien AlloCiné
+        self._allocine_lock = threading.Lock()
 
     @property
     def auth_enabled(self) -> bool:
@@ -1235,6 +1240,29 @@ class WebServer:
         return {"today": t, "days": days, "past_days": past, "upcoming": upcoming, "recent": recent,
                 "tmdb_configured": bool(getattr(getattr(self.app, "tmdb", None), "enabled", False))}
 
+    def api_allocine(self, query: Dict[str, str], body: Any = None) -> RawResponse:
+        """Redirige vers la fiche AlloCiné du film / de la série (trouvée via Wikidata au moment du clic),
+        sinon vers la recherche AlloCiné du titre. ?media_id=… ou ?type=movie|show&title=…&tmdb=…&imdb=…"""
+        from .allocine import AlloCine
+        media_id = (query.get("media_id") or "").strip()
+        if media_id:
+            if not media_id.isdigit():
+                raise HttpProblem(400, "media_id invalide")
+            media = self._media_or_404(int(media_id))
+            kind, tmdb, imdb = media.get("type"), media.get("tmdb"), media.get("imdb")
+            title = (media.get("title_fr") or "").strip() or media.get("title") or ""
+        else:
+            kind, tmdb, imdb = query.get("type"), query.get("tmdb"), query.get("imdb")
+            title = (query.get("title") or "").strip()
+        if not title and not tmdb and not imdb:
+            raise HttpProblem(400, "Indiquez media_id, ou un titre / un identifiant TMDb ou IMDb")
+        with self._allocine_lock:
+            if self._allocine is None:
+                self._allocine = AlloCine(HttpClient(timeout=6, retries=0))
+            allocine = self._allocine
+        url = allocine.url_for(kind, title, tmdb, imdb)
+        return RawResponse(b"", "text/plain; charset=utf-8", {"Location": url}, status=302)
+
     def api_dashboard(self, query: Dict[str, str], body: Any) -> Dict[str, Any]:
         imports = self.app.db.query(
             "SELECT g.id, g.media_id, g.season, g.episode, g.release_title, g.size, g.indexer, g.updated_at, "
@@ -1459,7 +1487,7 @@ def _make_handler(server: WebServer) -> type:
             except HttpError as exc:  # indexer injoignable pendant l'ajout (détection du type...)
                 status, payload = 502, {"error": "Service distant injoignable : %s" % exc}
             if isinstance(payload, RawResponse):
-                self._send(status, payload.data, payload.ctype, payload.headers)
+                self._send(payload.status or status, payload.data, payload.ctype, payload.headers)
                 return
             self._send(status, payload)
 
@@ -1569,7 +1597,7 @@ const stoBlock=st=>!st||!st.length?'':`<div class="card"><h3>Espace disque de la
   return `<div class="sto"><div class="stoh"><b>${lb}</b><span class="mut small brk">${esc(v.path)}</span></div>
   <div class="pbar sb${v.free_pct<5?' ko':v.low?' wa':''}" role="meter" aria-label="Espace utilisé : ${lb}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(used)}"><i style="width:${used}%"></i></div>
   <div class="small"><b class="${v.low?'o-warn':''}">${size(v.free)||'0 o'} libres (${fpct(v.free_pct||0)})</b> <span class="mut">· ${size(v.used)||'0 o'} utilisés sur ${size(v.total)}</span>${v.low?' <span class="b b-grabbed">espace faible</span>':''}</div></div>`}).join('')}</div>`;
-const impBlock=im=>`<div class="card"><h3>Derniers imports</h3>${im&&im.length?`<ul class="ev imp">${im.map(g=>`<li><time>${esc(fdate(g.updated_at))}</time> <b>${esc((g.media_title||'')+tgt(g))||esc(g.release_title)}</b><div class="mut small brk">${esc(g.release_title)}</div></li>`).join('')}</ul>`:'<p class="mut">Aucun import pour le moment.</p>'}</div>`;
+const impBlock=im=>`<div class="card"><h3>Derniers imports</h3>${im&&im.length?`<ul class="ev imp">${im.map(g=>`<li><time>${esc(fdate(g.updated_at))}</time> ${alnk(g.media_id?{media_id:g.media_id}:null,`<b>${esc((g.media_title||'')+tgt(g))||esc(g.release_title)}</b>`)}<div class="mut small brk">${esc(g.release_title)}</div></li>`).join('')}</ul>`:'<p class="mut">Aucun import pour le moment.</p>'}</div>`;
 V.dash=async()=>{const [s,ev,dl,db]=await Promise.all([api('status'),api('events?limit=8'),api('downloads').catch(()=>null),api('dashboard').catch(()=>null)]);const c=s.counts||{};
   const errs=(s.last_errors||[]).map(e=>`<li>${typeof e==='object'?esc(fdate(e.ts||e.at||''))+' — '+esc(e.message||e.error||JSON.stringify(e)):esc(e)}</li>`).join('');
   return `${rsBanner(s.restart_required)}<div class="grid">
@@ -1601,7 +1629,13 @@ const wcat=m=>{if(!m.on_watchlist)return 'off';if(m.status==='ignored')return 'i
 /* affiches + mode Sélection (actions groupées) */
 const BADIMG=new Set();
 const okImg=u=>typeof u==='string'&&/^https:\/\/[^\s"'<>]+$/.test(u)&&!BADIMG.has(u);
-const pst=(m,c)=>`<div class="pst${c?' '+c:''}" data-l="${esc(String(m.title||'?').trim().charAt(0).toUpperCase())}" aria-hidden="true">${okImg(m.poster)?`<img src="${esc(m.poster)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">`:''}</div>`;
+/* liens AlloCiné : synoarr trouve la fiche au moment du clic (api/allocine), sinon la recherche AlloCiné */
+const AT=' target="_blank" rel="noopener noreferrer"';
+const alloHref=p=>'api/allocine?'+new URLSearchParams(Object.entries(p).filter(e=>e[1]!=null&&e[1]!=='').map(e=>[e[0],String(e[1])])).toString();
+const alnk=(p,inner)=>p?`<a class="allo" href="${esc(alloHref(p))}"${AT} title="Voir sur AlloCiné">${inner}</a>`:inner;
+const pst=(m,c,p)=>{const a=`class="pst${c?' '+c:''}" data-l="${esc(String(m.title||'?').trim().charAt(0).toUpperCase())}" aria-hidden="true"`,
+  img=okImg(m.poster)?`<img src="${esc(m.poster)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">`:'';
+  return p?`<a ${a} href="${esc(alloHref(p))}"${AT} tabindex="-1" title="Voir sur AlloCiné">${img}</a>`:`<div ${a}>${img}</div>`};
 let SEL=null,WMAP={},WVIS=[];
 V.watch=async()=>{const [ms,dl]=await Promise.all([api('media'),api('downloads').catch(()=>null)]);const f=$('#wf')?$('#wf').value:'',q=$('#wq')?$('#wq').value.toLowerCase():'';
   const base=ms.filter(m=>(!f||m.type===f)&&(!q||(m.title||'').toLowerCase().includes(q)));
@@ -1616,7 +1650,7 @@ V.watch=async()=>{const [ms,dl]=await Promise.all([api('media'),api('downloads')
   <input id="wq" type="search" placeholder="Filtrer…" value="${esc(q)}"><button class="sec" data-selmode="1" aria-pressed="${!!SEL}">${SEL?'Terminer':'Sélection'}</button><button data-wadd="1">+ Ajouter</button></div>${tabs}${dl&&dl.warning?`<div class="msg wa">${esc(dl.warning)}</div>`:''}
   ${items.length?items.map(m=>{const e=m.episodes,pct=e&&e.total?Math.round(100*e.done/e.total):0,ign=m.status==='ignored',dls=m.downloads||[];
   if(dls.some(d=>d.active))dlActive=true;
-  return `<div class="card item${m.on_watchlist?'':' off'}${SEL&&SEL.has(m.id)?' sel':''}" data-id="${m.id}"><div class="wr">${SEL?`<input type="checkbox" class="wck" data-sel="${m.id}"${SEL.has(m.id)?' checked':''} aria-label="Sélectionner ${esc(m.title)}">`:''}${pst(m)}<div class="it"><div><b>${esc(m.title)}</b> ${m.year?`<span class="mut">(${esc(m.year)})</span>`:''}
+  return `<div class="card item${m.on_watchlist?'':' off'}${SEL&&SEL.has(m.id)?' sel':''}" data-id="${m.id}"><div class="wr">${SEL?`<input type="checkbox" class="wck" data-sel="${m.id}"${SEL.has(m.id)?' checked':''} aria-label="Sélectionner ${esc(m.title)}">`:''}${pst(m,'',SEL?null:{media_id:m.id})}<div class="it"><div>${alnk(SEL?null:{media_id:m.id},`<b>${esc(m.title)}</b>`)} ${m.year?`<span class="mut">(${esc(m.year)})</span>`:''}
   <div class="meta">${badge(m.type)} ${badge(m.status)}${m.marked_present&&m.status==='done'?' <span class="b b-done" title="Marqué à la main comme déjà présent">déjà présent</span>':''} ${String(m.plex_key||'').startsWith('local:')?'<span class="b b-local" title="Entrée locale, hors Watchlist Plex">local</span>':''} ${m.is_animation?'<span class="b b-anim">Animation</span>':''} ${m.on_watchlist?'':'<span class="mut">retiré de la Watchlist</span>'}
   ${m.collection?`<span class="mut">Collection : ${esc(m.collection)}</span>`:''}
   ${e?`<span class="mut">${e.done}/${e.total} épisodes · ${e.wanted} recherchés${e.grabbed?' · '+e.grabbed+' en cours':''}</span>`:''}
@@ -1643,7 +1677,7 @@ function dayLbl(d,t){const n=Math.round((pday(d)-pday(t))/864e5);if(n===0)return
   const o={weekday:'long',day:'numeric',month:'long'};if(d.slice(0,4)!==t.slice(0,4))o.year='numeric';const x=pday(d).toLocaleDateString('fr-FR',o);return x.charAt(0).toUpperCase()+x.slice(1)}
 function calRow(i,t){const ep=i.kind==='episode',code=ep?`S${pad(i.season)}E${pad(i.episode)}`:'',fut=i.date>t;
   const st=fut&&i.status==='wanted'?badge('planned'):badge(i.status);
-  return `<div class="crow">${pst(i,'sm')}<div class="cb"><div><b>${esc(i.title)}</b>${ep?` <span class="mut nw">${code}</span>`:(i.year?` <span class="mut">(${esc(i.year)})</span>`:'')}</div>
+  return `<div class="crow">${pst(i,'sm',{media_id:i.media_id})}<div class="cb"><div>${alnk({media_id:i.media_id},`<b>${esc(i.title)}</b>`)}${ep?` <span class="mut nw">${code}</span>`:(i.year?` <span class="mut">(${esc(i.year)})</span>`:'')}</div>
   ${ep&&i.episode_title?`<div class="small brk">${esc(i.episode_title)}</div>`:''}<div class="meta">${badge(ep?'show':'movie')} ${st}${ep?'':' <span class="mut small">date de sortie (TMDb)</span>'}</div></div>
   ${i.status==='wanted'&&!fut?`<div class="cact">${srcBtn(i.media_id,ep?i.season:null,ep?i.episode:null,null,i.title+(ep?' '+code:''),'',ep?'Source…':'Choisir une source')}</div>`:''}</div>`}
 function calList(list,t){const g=[];list.forEach(i=>{let x=g[g.length-1];if(!x||x.d!==i.date){x={d:i.date,a:[]};g.push(x)}x.a.push(i)});
@@ -1655,8 +1689,8 @@ V.trend=async()=>{const r=await api('trending?list='+encodeURIComponent(TRL));TR
   const chips=`<div class="row wtabs" role="tablist" aria-label="Listes">${TRLISTS.map(t=>`<button type="button" role="tab" class="xs${TRL===t[0]?'':' sec'}" aria-selected="${TRL===t[0]}" data-trl="${t[0]}">${t[1]}</button>`).join('')}</div>`;
   if(!r.tmdb_configured)return chips+'<p class="card msg wa">Les tendances viennent de TMDb : renseignez une clé TMDb (Paramètres → Configuration → TMDb).</p>';
   if(!r.items.length)return chips+'<p class="mut card">Aucun élément (TMDb n\'a pas répondu, réessayez plus tard).</p>';
-  return chips+`<p class="mut small">Popularité et nouveautés selon TMDb (mises à jour chaque heure).</p><div class="tgrid">${r.items.map((c,i)=>`<div class="card tcard">${pst({title:c.title,poster:c.poster_url},'tp')}<div class="tb">
-    <div><b>${esc(c.title)}</b> ${c.year?`<span class="mut">(${esc(c.year)})</span>`:''}</div>
+  return chips+`<p class="mut small">Popularité et nouveautés selon TMDb (mises à jour chaque heure).</p><div class="tgrid">${r.items.map((c,i)=>`<div class="card tcard">${pst({title:c.title,poster:c.poster_url},'tp',{type:c.type,tmdb:c.tmdb,title:c.title})}<div class="tb">
+    <div>${alnk({type:c.type,tmdb:c.tmdb,title:c.title},`<b>${esc(c.title)}</b>`)} ${c.year?`<span class="mut">(${esc(c.year)})</span>`:''}</div>
     <div class="meta">${badge(c.type)}${c.rating?` <span class="mut small">★ ${esc(Number(c.rating).toFixed(1))}</span>`:''}${c.date&&TRL.indexOf('trending')<0?` <span class="mut small">${esc(fdate(c.date))}</span>`:''}</div>
     ${c.original_title&&c.original_title!==c.title?`<div class="mut small">${esc(c.original_title)}</div>`:''}${c.overview?`<p class="small ov">${esc(c.overview)}</p>`:''}
     <div class="row">${c.in_watchlist?'<span class="b b-done">Dans la Watchlist</span>':`<select class="lsel" id="trl${i}" aria-label="Langue"><option value="">Auto</option><option value="en">Anglais</option><option value="fr">Français</option><option value="en,fr">Anglais + Français</option></select><button class="xs" data-tradd="${i}">+ Ajouter</button>`}</div></div></div>`).join('')}</div>`};
@@ -2113,8 +2147,8 @@ function openAdd(){openGM('add','Ajouter à la Watchlist',`<form id="wsf" class=
 async function wSearch(){const q=$('#wsq').value.trim();if(!q)return;const r0=$('#wsr');r0.innerHTML='<p class="mut">Recherche…</p>';
   try{const r=await api(`watchlist/search?q=${encodeURIComponent(q)}&kind=${$('#wsk').value}&year=${encodeURIComponent($('#wsy').value)}`);if(!GM)return;GM.res=r.results;
     const w=(r.warnings||[]).map(x=>`<div class="msg wa">${esc(x)}</div>`).join('');
-    r0.innerHTML=w+(r.results.length?`<div class="cands">${r.results.map((c,i)=>`<div class="cand">${c.poster_url&&/^https:\/\//.test(c.poster_url)?`<img src="${esc(c.poster_url)}" alt="" loading="lazy" referrerpolicy="no-referrer">`:'<div class="noimg" aria-hidden="true">?</div>'}
-      <div class="cb"><div><b>${esc(c.title)}</b> ${c.year?`<span class="mut">(${esc(c.year)})</span>`:''}</div><div class="meta">${badge(c.type)} <span class="b">${c.source==='plex'?'Plex':'TMDb'}</span>${c.in_watchlist?' <span class="b b-done">déjà dans la liste</span>':''}</div>
+    r0.innerHTML=w+(r.results.length?`<div class="cands">${r.results.map((c,i)=>`<div class="cand"><a class="cimg" href="${esc(alloHref({type:c.type,tmdb:c.tmdb,imdb:c.imdb,title:c.title}))}"${AT} tabindex="-1" aria-hidden="true" title="Voir sur AlloCiné">${c.poster_url&&/^https:\/\//.test(c.poster_url)?`<img src="${esc(c.poster_url)}" alt="" loading="lazy" referrerpolicy="no-referrer">`:'<div class="noimg">?</div>'}</a>
+      <div class="cb"><div>${alnk({type:c.type,tmdb:c.tmdb,imdb:c.imdb,title:c.title},`<b>${esc(c.title)}</b>`)} ${c.year?`<span class="mut">(${esc(c.year)})</span>`:''}</div><div class="meta">${badge(c.type)} <span class="b">${c.source==='plex'?'Plex':'TMDb'}</span>${c.in_watchlist?' <span class="b b-done">déjà dans la liste</span>':''}</div>
       ${c.original_title&&c.original_title!==c.title?`<div class="mut small">${esc(c.original_title)}</div>`:''}${c.overview?`<p class="small ov">${esc(c.overview)}</p>`:''}
       <div><button class="xs" data-wpick="${i}"${c.in_watchlist?' disabled':''}>${c.in_watchlist?'Déjà suivi':'Ajouter'}</button></div></div></div>`).join('')}</div>`:`<p class="mut">Aucun résultat pour « ${esc(q)} » : essayez l'ajout manuel ci-dessous.</p>`)}
   catch(e){if(GM)r0.innerHTML=`<div class="msg ko">${esc(e.message)}</div>`}}
@@ -2300,7 +2334,7 @@ body.noscroll{overflow:hidden}#gm .mbox{max-width:760px}.b-local{background:var(
 .wr{display:flex;gap:12px;align-items:flex-start}.wr>.it{flex:1;min-width:0}
 .pst{position:relative;flex:0 0 46px;width:46px;height:69px;border-radius:6px;overflow:hidden;background:var(--neb);display:flex;align-items:center;justify-content:center}
 .pst::before{content:attr(data-l);color:var(--mut);font-weight:700;font-size:18px}.pst img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:var(--neb)}
-.pst.sm{flex-basis:34px;width:34px;height:51px}.pst.sm::before{font-size:14px}
+.pst.sm{flex-basis:34px;width:34px;height:51px}a.allo,a.pst{color:inherit;text-decoration:none}a.allo:hover,a.allo:focus-visible{text-decoration:underline}a.pst:hover img,a.cimg:hover img{opacity:.85}.cand>a.cimg{flex:0 0 auto;display:block;line-height:0}.pst.sm::before{font-size:14px}
 .wck{flex:0 0 auto;width:20px;height:20px;margin:24px 0 0;accent-color:var(--ac);cursor:pointer}
 body.selmode #app .item{cursor:pointer}body.selmode #app .item .acts{display:none}.card.item.sel{border-color:var(--ac);box-shadow:0 0 0 1px var(--ac) inset}
 #bulk{position:fixed;left:0;right:0;bottom:0;z-index:4;background:var(--card);border-top:1px solid var(--bd);box-shadow:0 -4px 18px rgba(0,0,0,.12);padding:10px 16px calc(10px + env(safe-area-inset-bottom,0px))}

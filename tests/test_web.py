@@ -1221,6 +1221,47 @@ class WebDownloadsTest(RealAppWebBase):
             self.assertIn(needle, html)
 
 
+class WebAlloCineTest(RealAppWebBase):
+    """Lien AlloCiné : /api/allocine redirige (302) vers la fiche ou la recherche AlloCiné."""
+
+    class FakeAllo:
+        def __init__(self) -> None:
+            self.calls = []  # type: List[Any]
+
+        def url_for(self, kind: Any, title: str = "", tmdb: Any = None, imdb: Any = None) -> str:
+            self.calls.append((kind, title, tmdb, imdb))
+            return "https://www.allocine.fr/film/fichefilm_gen_cfilm=1.html"
+
+    def get_raw(self, path: str) -> Tuple[int, Dict[str, str]]:
+        import http.client
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.port, timeout=10)
+        try:
+            conn.request("GET", path)
+            resp = conn.getresponse()
+            resp.read()
+            return resp.status, {k.lower(): v for k, v in resp.getheaders()}
+        finally:
+            conn.close()
+
+    def test_redirect_from_media_and_params(self) -> None:
+        fake = self.FakeAllo()
+        self.server._allocine = fake
+        mid = self.app.db.upsert_media("m1", "show", "Sherlock", 2010, "tt1475582", "19885", None)
+        status, hdrs = self.get_raw("/api/allocine?media_id=%d" % mid)
+        self.assertEqual(status, 302)
+        self.assertEqual(hdrs["location"], "https://www.allocine.fr/film/fichefilm_gen_cfilm=1.html")
+        self.assertEqual(fake.calls[-1], ("show", "Sherlock", "19885", "tt1475582"))
+        status, _hdrs = self.get_raw("/api/allocine?type=movie&tmdb=603&title=Matrix")
+        self.assertEqual(status, 302)
+        self.assertEqual(fake.calls[-1], ("movie", "Matrix", "603", None))
+
+    def test_errors(self) -> None:
+        self.server._allocine = self.FakeAllo()
+        self.assertEqual(self.get_raw("/api/allocine")[0], 400)
+        self.assertEqual(self.get_raw("/api/allocine?media_id=x")[0], 400)
+        self.assertEqual(self.get_raw("/api/allocine?media_id=999")[0], 404)
+
+
 class WebIndexerPriorityTest(RealAppWebBase):
     def cli(self, *argv: str) -> Tuple[int, str]:
         import io
