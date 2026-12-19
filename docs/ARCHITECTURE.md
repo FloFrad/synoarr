@@ -248,3 +248,7 @@ Pages : une seule page HTML (vanilla JS, CSS inline, aucun CDN) avec onglets : T
 « Synchroniser la Watchlist », « Traiter les téléchargements »), Watchlist (films/séries + statut, épisodes),
 Indexers (liste, test, activer/désactiver, supprimer, ajouter depuis le catalogue ou par URL), Historique (grabs +
 événements). API JSON sous `/api/...`. Auth Basic si username/password configurés.
+Liens AlloCiné : titres et affiches (Watchlist, À venir, Tendances, Ajouter, Derniers imports) pointent vers
+`/api/allocine` (`?media_id=` ou `?type=&title=&tmdb=&imdb=`), qui redirige (302) vers la fiche AlloCiné trouvée
+au clic via Wikidata (P1265 film, P1267 série, depuis l'id TMDb ou IMDb ; cache mémoire), sinon vers la recherche
+AlloCiné du titre (`synoarr/allocine.py`).
